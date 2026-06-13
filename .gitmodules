@@ -1,7 +1,7 @@
 [submodule "gzdoom"]
-	path = Projects/Android/jni/gzdoom-g3.3mgw_mobile
-	url = https://github.com/emawind84/gzdoom.git
-	branch = questzdoom
+	path = Projects/Android/jni/doomxr
+	url = https://github.com/iAmErmac/DoomXR.git
+	branch = doomxr
 [submodule "Projects/Android/jni/SupportLibs/ZMusic"]
 	path = Projects/Android/jni/SupportLibs/ZMusic
 	url = https://github.com/emawind84/ZMusic
