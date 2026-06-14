@@ -1,3 +1,6 @@
+ifndef DOOMXR_LIBMPG123_ANDROID_MK
+DOOMXR_LIBMPG123_ANDROID_MK := true
+
 LOCAL_PATH := $(call my-dir)
 include $(CLEAR_VARS)
 
@@ -112,3 +115,5 @@ endif
 
 
 include $(BUILD_STATIC_LIBRARY)
+
+endif

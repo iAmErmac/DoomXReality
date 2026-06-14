@@ -1,5 +1,5 @@
 
-package com.drbeef.questzdoom;
+package com.ermac.doomxr;
 
 
 import static android.system.Os.setenv;
@@ -13,6 +13,7 @@ import android.content.res.AssetManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.RemoteException;
 import android.support.annotation.NonNull;
 import android.os.Environment;
@@ -21,6 +22,7 @@ import android.support.v4.app.ActivityCompat;
 import android.support.v4.content.ContextCompat;
 import android.util.Log;
 import android.view.SurfaceHolder;
+import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.WindowManager;
 
@@ -41,6 +43,11 @@ import java.util.Locale;
 @SuppressLint("SdCardPath") public class GLES3JNIActivity extends Activity implements SurfaceHolder.Callback
 {
 	private static String manufacturer = "";
+	private static final String NATIVE_LIBRARY_NAME = "doomxr";
+	private static final String APPLICATION = "DoomXReality";
+	private static final String STORAGE_DIR = "/sdcard/doomxr";
+	private static final String[] LEGACY_SEARCH_DIRS = new String[]{"/sdcard/QuestZDoom", "/sdcard/questzdoom"};
+	private static final String REQUIRED_MOBILE_ARGS = "+vid_preferbackend 1 +vr_mode 15";
 
 	// Load the gles3jni library right away to make sure JNI_OnLoad() gets called as the very first thing.
 	static
@@ -55,13 +62,14 @@ import java.util.Locale;
 		{
 			System.loadLibrary("openxr_loader");
 			setenv("OPENXR_HMD", manufacturer, true);
-		} catch (Exception e)
-		{}
+		}
+		catch (Throwable t)
+		{
+			Log.e(APPLICATION, "Failed to load openxr_loader", t);
+		}
 
-		System.loadLibrary( "qzdoom" );
+		System.loadLibrary(NATIVE_LIBRARY_NAME);
 	}
-
-	private static final String APPLICATION = "QuestZDoom";
 
 	private HapticServiceClient externalHapticsServiceClient = null;
 
@@ -71,15 +79,50 @@ import java.util.Locale;
 	private static final int MANAGE_EXTERNAL_STORAGE_PERMISSION_ID = 3;
 
 	private String commandLineParams;
-	private String progdir = "/sdcard/QuestZDoom";
+	private String progdir = STORAGE_DIR;
 
 	private SurfaceView mView;
 	private SurfaceHolder mSurfaceHolder;
+	private Surface mSurface;
 	private long mNativeHandle;
 	private boolean createStarted = false;
 	private boolean requestedManageExternalStorage = false;
+	private boolean nativePaused = false;
+	private boolean activityStarted = false;
+	private boolean activityResumed = false;
+	private boolean nativeSurfaceCreatedSent = false;
+	private boolean pendingHasIWADs = false;
+	private boolean pendingHasLauncher = false;
+	private boolean hasEnteredVrForeground = false;
+	private long lastResumeRealtimeMs = 0L;
+	private long lastFocusGainRealtimeMs = 0L;
+
+	private boolean shouldTreatAsRealVrForeground() {
+		if (!hasEnteredVrForeground || !activityResumed || mNativeHandle == 0) {
+			return false;
+		}
+		long now = SystemClock.elapsedRealtime();
+		return now - lastResumeRealtimeMs >= 2000L && now - lastFocusGainRealtimeMs >= 1500L;
+	}
+
+	private boolean shouldForwardLifecyclePauseToNative() {
+		if (mNativeHandle == 0) {
+			return false;
+		}
+		if (isFinishing()) {
+			return true;
+		}
+		if (!hasEnteredVrForeground || !nativeSurfaceCreatedSent) {
+			return false;
+		}
+		long now = SystemClock.elapsedRealtime();
+		return activityStarted && activityResumed
+				&& now - lastResumeRealtimeMs >= 5000L
+				&& now - lastFocusGainRealtimeMs >= 4000L;
+	}
 
 	public void shutdown() {
+		Log.v(APPLICATION, "shutdown()");
 		if (Build.VERSION.SDK_INT >= 21) {
 			// If yes, run the fancy new function to end the app and
 			//  remove it from the task list.
@@ -89,6 +132,7 @@ import java.util.Locale;
 			//  the task list.
 			finish();
 		}
+		System.exit(0);
 	}
 
 	public void reload(String profile) {
@@ -103,7 +147,7 @@ import java.util.Locale;
 
 		if (externalHapticsServiceClient.hasService()) {
 			try {
-				//QuestZDoom doesn't use repeating patterns - set flags to 0
+				//DoomXR doesn't use repeating patterns - set flags to 0
 				int flags = 0;
 				externalHapticsServiceClient.getHapticsService().hapticEvent(APPLICATION, event, position, flags, intensity, angle, yHeight);
 			}
@@ -184,7 +228,7 @@ import java.util.Locale;
 
 		if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
 			if (!Environment.isExternalStorageManager()) {
-				Log.w(APPLICATION, "MANAGE_EXTERNAL_STORAGE is required for /sdcard/QuestZDoom access.");
+				Log.w(APPLICATION, "MANAGE_EXTERNAL_STORAGE is required for " + STORAGE_DIR + " and legacy content search paths.");
 				if (!requestedManageExternalStorage) {
 					requestedManageExternalStorage = true;
 					Intent intent = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
@@ -199,13 +243,7 @@ import java.util.Locale;
 				}
 				return;
 			}
-
-			create();
-			return;
-		}
-
-		if (ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-				!= PackageManager.PERMISSION_GRANTED) {
+		} else if (!hasLegacyStoragePermissions()) {
 			ActivityCompat.requestPermissions(
 					this,
 					new String[]{Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE},
@@ -216,15 +254,27 @@ import java.util.Locale;
 		create();
 	}
 
+	private boolean hasLegacyStoragePermissions() {
+		return ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+				== PackageManager.PERMISSION_GRANTED
+				&& ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+				== PackageManager.PERMISSION_GRANTED;
+	}
+
 	/** Handles the user accepting the permission. */
 	@Override
 	public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
 		if (requestCode == WRITE_EXTERNAL_STORAGE_PERMISSION_ID) {
-			if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+			boolean granted = results.length > 0;
+			for (int result : results) {
+				granted &= result == PackageManager.PERMISSION_GRANTED;
+			}
+
+			if (granted) {
 				checkPermissionsAndInitialize();
 			} else {
-				finish();
-				System.exit(0);
+				Log.w(APPLICATION, "Legacy storage permissions denied; retrying startup checks instead of exiting.");
+				checkPermissionsAndInitialize();
 			}
 		}
 	}
@@ -233,7 +283,135 @@ import java.util.Locale;
 	protected void onActivityResult(int requestCode, int resultCode, Intent data) {
 		super.onActivityResult(requestCode, resultCode, data);
 		if (requestCode == MANAGE_EXTERNAL_STORAGE_PERMISSION_ID) {
-			checkPermissionsAndInitialize();
+			requestedManageExternalStorage = false;
+			if (Environment.isExternalStorageManager()) {
+				checkPermissionsAndInitialize();
+			} else {
+				shutdown();
+			}
+		}
+	}
+
+	private File[] listFilesSafe(String path) {
+		File dir = new File(path);
+		if (!dir.exists() || !dir.isDirectory()) {
+			return new File[0];
+		}
+
+		File[] files = dir.listFiles();
+		return files != null ? files : new File[0];
+	}
+
+	private void ensureStorageLayout(String basePath) {
+		new File(basePath).mkdirs();
+		new File(basePath, "res").mkdirs();
+		new File(basePath, "mods").mkdirs();
+		new File(basePath, "wads").mkdirs();
+		new File(basePath, "soundfonts").mkdirs();
+		new File(basePath, "profiles").mkdirs();
+		new File(basePath, "fm_banks").mkdirs();
+	}
+
+	private boolean hasContentFiles(String path) {
+		return listFilesSafe(path + "/wads").length > 0
+				|| listFilesSafe(path + "/mods").length > 0;
+	}
+
+	private boolean hasWadsInAnyStorage(String targetPath) {
+		if (hasContentFiles(targetPath)) {
+			return true;
+		}
+
+		for (String legacyDir : LEGACY_SEARCH_DIRS) {
+			if (hasContentFiles(legacyDir)) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+	private void pauseNativeIfNeeded() {
+		if (mNativeHandle != 0 && !nativePaused) {
+			GLES3JNILib.onPause(mNativeHandle);
+			nativePaused = true;
+		}
+	}
+
+	private void resumeNativeIfNeeded() {
+		if (mNativeHandle != 0 && nativePaused) {
+			GLES3JNILib.onResume(mNativeHandle);
+			nativePaused = false;
+		}
+	}
+
+	private void requestMenuOpenIfPossible(String reason) {
+		if (mNativeHandle != 0) {
+			Log.v(APPLICATION, "requestMenuOpenIfPossible(" + reason + ")");
+			GLES3JNILib.requestMenuOpen(mNativeHandle);
+		}
+	}
+
+	private boolean hasValidSurface() {
+		return mSurface != null;
+	}
+
+	private void startNativeIfReady(String reason) {
+		if (mNativeHandle != 0) {
+			return;
+		}
+
+		if (!hasValidSurface()) {
+			Log.v(APPLICATION, "startNativeIfReady(" + reason + "): surface not valid yet");
+			return;
+		}
+
+		Log.v(APPLICATION, "startNativeIfReady(" + reason + "): creating native app");
+		mNativeHandle = GLES3JNILib.onCreate(this, mSurface, commandLineParams, pendingHasIWADs, pendingHasLauncher);
+		Log.v(APPLICATION, "startNativeIfReady(" + reason + "): native handle=" + mNativeHandle);
+		nativePaused = false;
+		nativeSurfaceCreatedSent = hasValidSurface();
+
+		if (activityStarted) {
+			Log.v(APPLICATION, "startNativeIfReady(" + reason + "): replaying native onStart");
+			GLES3JNILib.onStart(mNativeHandle, this);
+		}
+		if (activityResumed) {
+			Log.v(APPLICATION, "startNativeIfReady(" + reason + "): replaying native onResume");
+			GLES3JNILib.onResume(mNativeHandle);
+		}
+
+		dispatchSurfaceIfReady("startNativeIfReady");
+	}
+
+	private void dispatchSurfaceIfReady(String reason) {
+		if (mNativeHandle == 0) {
+			startNativeIfReady(reason);
+			if (mNativeHandle == 0) {
+				return;
+			}
+		}
+
+		if (mSurfaceHolder == null || mSurface == null) {
+			return;
+		}
+
+		if (mSurface == null) {
+			Log.v(APPLICATION, "dispatchSurfaceIfReady(" + reason + "): surface not available yet");
+			return;
+		}
+
+		if (!mSurface.isValid()) {
+			Log.v(APPLICATION, "dispatchSurfaceIfReady(" + reason + "): surface callback arrived before Surface.isValid() became true");
+		}
+
+		Log.v(APPLICATION, "dispatchSurfaceIfReady(" + reason + "): sending "
+				+ (nativeSurfaceCreatedSent ? "surfaceChanged" : "surfaceCreated"));
+		if (!nativeSurfaceCreatedSent) {
+			GLES3JNILib.onSurfaceCreated(mNativeHandle, mSurface);
+			nativeSurfaceCreatedSent = true;
+		} else {
+			GLES3JNILib.onSurfaceChanged(mNativeHandle, mSurface);
 		}
 	}
 
@@ -248,18 +426,14 @@ import java.util.Locale;
 
 	public void create() {
 		createStarted = true;
+		progdir = STORAGE_DIR;
+		ensureStorageLayout(progdir);
 
+		String commandLineFilePath = progdir + "/commandline.txt";
 		copy_asset(progdir, "commandline.txt", false);
 
-		//Create all required folders
-		new File(progdir, "res").mkdirs();
-		new File(progdir, "mods").mkdirs();
-		new File(progdir, "wads").mkdirs();
-		new File(progdir, "soundfonts").mkdirs();
-		new File(progdir, "profiles").mkdirs();
-
-		copy_asset(progdir, "res/lzdoom.pk3", true);
-		copy_asset(progdir, "res/lz_game_support.pk3", true);
+		copy_asset(progdir, "res/doomxr.pk3", true);
+		copy_asset(progdir, "res/game_support.pk3", true);
 		copy_asset(progdir, "res/lights.pk3", true);
 		copy_asset(progdir, "res/brightmaps.pk3", true);
 
@@ -273,16 +447,15 @@ import java.util.Locale;
 		copy_asset(progdir, "profiles/commandline_Hexen.txt", false);
 		copy_asset(progdir, "profiles/commandline_Strife.txt", false);
 
-		copy_asset(progdir + "/soundfonts", "qzdoom.sf2", false);
+		copy_asset(progdir + "/soundfonts", "uzdoom.sf2", false);
 		copy_asset(progdir + "/fm_banks", "GENMIDI.GS.wopl", false);
 		copy_asset(progdir + "/fm_banks", "gs-by-papiezak-and-sneakernets.wopn", false);
 		//copy_asset(progdir + "/audiopack", "snd_fluidsynth/fluidsynth.sf2", false);
 
 		//Read these from a file and pass through
-		commandLineParams = new String("qzdoom");
+		commandLineParams = normalizeCommandLine(NATIVE_LIBRARY_NAME);
 
 		//See if user is trying to use command line params
-		String commandLineFilePath = progdir + "/commandline.txt";
 		GLES3JNILib.prepareEnvironment(progdir);
 		if(new File(commandLineFilePath).exists()) // should exist!
 		{
@@ -297,7 +470,7 @@ import java.util.Locale;
 				}
 				br.close();
 
-				commandLineParams = new String(sb.toString());
+				commandLineParams = normalizeCommandLine(sb.toString());
 			} catch (IOException e) {
 				Log.e(APPLICATION, e.toString());
 				finish();
@@ -314,10 +487,69 @@ import java.util.Locale;
 		//If there are no IWADS, then should exit after creating the folders
 		//to allow the launcher app to do its thing, otherwise it would crash anyway
 		//Check that launcher is installed too
-        boolean hasIWADs = ((new File(progdir, "wads").listFiles().length) > 0);
-		boolean hasLauncher = new File(progdir, "no_launcher").exists() || //Allow users to run without launcher if they _really_ want to
+		pendingHasIWADs = hasWadsInAnyStorage(progdir);
+		pendingHasLauncher = new File(progdir, "no_launcher").exists() || //Allow users to run without launcher if they _really_ want to
+				isPackageInstalled("com.Baggyg.DoomXR_Launcher", this.getPackageManager()) ||
 				isPackageInstalled("com.Baggyg.QuestZDoom_Launcher", this.getPackageManager());
-		mNativeHandle = GLES3JNILib.onCreate( this, commandLineParams, hasIWADs, hasLauncher );
+		Log.v(APPLICATION, "create(): progdir=" + progdir + " hasIWADs=" + pendingHasIWADs + " hasLauncher=" + pendingHasLauncher);
+		mView.post(() -> startNativeIfReady("create"));
+	}
+
+	private String normalizeCommandLine(String commandLine) {
+		String normalized = commandLine == null ? "" : commandLine.trim();
+		if (normalized.isEmpty()) {
+			normalized = NATIVE_LIBRARY_NAME;
+		}
+
+		if (normalized.startsWith("qzdoom ")) {
+			normalized = NATIVE_LIBRARY_NAME + normalized.substring("qzdoom".length());
+		} else if (normalized.equals("qzdoom")) {
+			normalized = NATIVE_LIBRARY_NAME;
+		} else if (normalized.startsWith("doomxr ")) {
+			normalized = NATIVE_LIBRARY_NAME + normalized.substring("doomxr".length());
+		} else if (normalized.equals("doomxr")) {
+			normalized = NATIVE_LIBRARY_NAME;
+		}
+
+		// Strip legacy GL/GLES selectors so older commandline.txt files cannot
+		// pull the mobile wrapper back onto the deprecated GL OpenXR path.
+		normalized = normalized.replaceAll("(?i)\\s-?glversion\\s+\\S+", "");
+		normalized = normalized.replaceAll("(?i)\\s\\+gl_es\\s+\\d+", "");
+		normalized = normalized.replaceAll("(?i)\\s\\+vid_renderer\\s+\\d+", "");
+		normalized = normalized.replaceAll("(?i)\\s--supersampling\\s+\\S+", "");
+		normalized = normalized.replaceAll("(?i)\\s--msaa\\s+\\S+", "");
+
+		normalized = normalized.replaceAll("\\+vid_preferbackend\\s+\\d+", "+vid_preferbackend 1");
+		normalized = normalized.replaceAll("\\+vr_mode\\s+\\d+", "+vr_mode 15");
+		normalized = normalized.replaceAll("(?i)\\s\\+vr_openxr_render_scale\\s+\\S+", "");
+		normalized = normalized.replaceAll("(?i)\\s\\+gl_multisample\\s+\\S+", "");
+
+		if (!normalized.matches(".*\\+vid_preferbackend\\s+\\d+.*")) {
+			normalized += " +vid_preferbackend 1";
+		}
+		if (!normalized.matches(".*\\+vr_mode\\s+\\d+.*")) {
+			normalized += " +vr_mode 15";
+		}
+		if (commandLine != null) {
+			final java.util.regex.Matcher supersamplingMatcher = java.util.regex.Pattern
+					.compile("(?i)(?:^|\\s)--supersampling\\s+([0-9.]+)")
+					.matcher(commandLine);
+			if (supersamplingMatcher.find()) {
+				normalized += " +vr_openxr_render_scale " + supersamplingMatcher.group(1);
+			}
+
+			final java.util.regex.Matcher msaaMatcher = java.util.regex.Pattern
+					.compile("(?i)(?:^|\\s)--msaa\\s+([0-9.]+)")
+					.matcher(commandLine);
+			if (msaaMatcher.find()) {
+				normalized += " +gl_multisample " + msaaMatcher.group(1);
+			}
+		}
+
+		normalized = normalized.replaceAll("(?i)\\s\\+logfile\\s+\\S+", "");
+		normalized += " +logfile " + progdir + "/doomxr.log";
+
+		return normalized.trim();
 	}
 
 	public void copy_asset(String path, String name, boolean force) {
@@ -382,30 +614,66 @@ import java.util.Locale;
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onStart()" );
 		super.onStart();
+		activityStarted = true;
 
 		if ( mNativeHandle != 0 )
 		{
 			GLES3JNILib.onStart(mNativeHandle, this);
 		}
+
+		dispatchSurfaceIfReady("onStart");
 	}
 
 	@Override protected void onResume()
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onResume()" );
 		super.onResume();
+		activityResumed = true;
+		lastResumeRealtimeMs = SystemClock.elapsedRealtime();
 
-		if ( mNativeHandle != 0 )
-		{
-			GLES3JNILib.onResume(mNativeHandle);
+		resumeNativeIfNeeded();
+		dispatchSurfaceIfReady("onResume");
+	}
+
+	@Override
+	public void onWindowFocusChanged(boolean hasFocus) {
+		super.onWindowFocusChanged(hasFocus);
+		Log.v(APPLICATION, "GLES3JNIActivity::onWindowFocusChanged(" + hasFocus + ")");
+		if (hasFocus) {
+			if (activityResumed && hasValidSurface()) {
+				hasEnteredVrForeground = true;
+				lastFocusGainRealtimeMs = SystemClock.elapsedRealtime();
+			}
+		} else if (shouldTreatAsRealVrForeground()) {
+			requestMenuOpenIfPossible("onWindowFocusChanged");
 		}
+		if (hasFocus) {
+			resumeNativeIfNeeded();
+		}
+	}
+
+	@Override
+	public void onUserLeaveHint() {
+		Log.v(APPLICATION, "GLES3JNIActivity::onUserLeaveHint()");
+		if (shouldTreatAsRealVrForeground()) {
+			requestMenuOpenIfPossible("onUserLeaveHint");
+		}
+		super.onUserLeaveHint();
 	}
 
 	@Override protected void onPause()
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onPause()" );
-		if ( mNativeHandle != 0 )
-		{
-			GLES3JNILib.onPause(mNativeHandle);
+		final boolean shouldPauseNative = shouldForwardLifecyclePauseToNative();
+		if (shouldTreatAsRealVrForeground()) {
+			requestMenuOpenIfPossible("onPause");
+		}
+		if (!shouldPauseNative) {
+			Log.v(APPLICATION, "GLES3JNIActivity::onPause(): deferring native pause during startup/transient focus loss");
+		}
+		activityResumed = false;
+		if (shouldPauseNative) {
+			pauseNativeIfNeeded();
 		}
 		super.onPause();
 	}
@@ -413,7 +681,14 @@ import java.util.Locale;
 	@Override protected void onStop()
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onStop()" );
-		if ( mNativeHandle != 0 )
+		final boolean shouldPauseNative = shouldForwardLifecyclePauseToNative();
+		activityStarted = false;
+		if (shouldPauseNative) {
+			pauseNativeIfNeeded();
+		} else {
+			Log.v(APPLICATION, "GLES3JNIActivity::onStop(): deferring native stop during startup/transient focus loss");
+		}
+		if ( mNativeHandle != 0 && shouldPauseNative )
 		{
 			GLES3JNILib.onStop(mNativeHandle);
 		}
@@ -424,7 +699,7 @@ import java.util.Locale;
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onDestroy()" );
 
-		if ( mSurfaceHolder != null )
+		if ( mNativeHandle != 0 && mSurfaceHolder != null )
 		{
 			GLES3JNILib.onSurfaceDestroyed( mNativeHandle );
 		}
@@ -442,33 +717,47 @@ import java.util.Locale;
 		mNativeHandle = 0;
 	}
 
+	@Override
+	public void onBackPressed() {
+		Log.v(APPLICATION, "GLES3JNIActivity::onBackPressed()");
+		if (mNativeHandle != 0) {
+			requestMenuOpenIfPossible("onBackPressed");
+			return;
+		}
+		shutdown();
+	}
+
 	@Override public void surfaceCreated( SurfaceHolder holder )
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::surfaceCreated()" );
+		mSurfaceHolder = holder;
+		mSurface = holder.getSurface();
 		if ( mNativeHandle != 0 )
 		{
-			GLES3JNILib.onSurfaceCreated( mNativeHandle, holder.getSurface() );
-			mSurfaceHolder = holder;
+			dispatchSurfaceIfReady("surfaceCreated");
 		}
 	}
 
 	@Override public void surfaceChanged( SurfaceHolder holder, int format, int width, int height )
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::surfaceChanged()" );
+		mSurfaceHolder = holder;
+		mSurface = holder.getSurface();
 		if ( mNativeHandle != 0 )
 		{
-			GLES3JNILib.onSurfaceChanged( mNativeHandle, holder.getSurface() );
-			mSurfaceHolder = holder;
+			dispatchSurfaceIfReady("surfaceChanged");
 		}
 	}
 
 	@Override public void surfaceDestroyed( SurfaceHolder holder )
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::surfaceDestroyed()" );
+		mSurfaceHolder = null;
+		mSurface = null;
 		if ( mNativeHandle != 0 )
 		{
 			GLES3JNILib.onSurfaceDestroyed( mNativeHandle );
-			mSurfaceHolder = null;
+			nativeSurfaceCreatedSent = false;
 		}
 	}
 

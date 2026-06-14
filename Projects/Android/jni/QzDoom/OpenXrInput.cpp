@@ -49,6 +49,7 @@ XrAction aimAction;
 XrSpace aimSpace[SIDE_COUNT];
 XrPath handSubactionPath[SIDE_COUNT];
 XrSpace handSpace[SIDE_COUNT];
+static bool lastBackActionState[SIDE_COUNT] = { false, false };
 
 
 
@@ -361,6 +362,8 @@ void TBXR_InitActions( void )
         bindings[currBinding++] = ActionSuggestedBinding(poseAction, posePath[SIDE_RIGHT]);
 
         bindings[currBinding++] = ActionSuggestedBinding(backAction, menuClickPath[SIDE_LEFT]);
+        bindings[currBinding++] = ActionSuggestedBinding(homeAction, systemPath[SIDE_LEFT]);
+        bindings[currBinding++] = ActionSuggestedBinding(homeAction, systemPath[SIDE_RIGHT]);
 
         bindings[currBinding++] = ActionSuggestedBinding(ThumbrestTouchAction, thumbrestPath[SIDE_LEFT]);
         bindings[currBinding++] = ActionSuggestedBinding(ThumbrestTouchAction, thumbrestPath[SIDE_RIGHT]);
@@ -455,7 +458,19 @@ void TBXR_UpdateControllers( )
     //button mapping
     leftTrackedRemoteState_new.Buttons = 0;
     leftTrackedRemoteState_new.Touches = 0;
-    if (GetActionStateBoolean(backAction, SIDE_LEFT).currentState) leftTrackedRemoteState_new.Buttons |= xrButton_Enter;
+    const bool leftBackPressed = GetActionStateBoolean(backAction, SIDE_LEFT).currentState;
+    const bool leftHomePressed = GetActionStateBoolean(homeAction, SIDE_LEFT).currentState;
+    const bool leftMenuPressed = leftBackPressed || leftHomePressed;
+    if (leftMenuPressed != lastBackActionState[SIDE_LEFT])
+    {
+        ALOGV("Left menu state changed: back=%d home=%d menu=%d", leftBackPressed ? 1 : 0, leftHomePressed ? 1 : 0, leftMenuPressed ? 1 : 0);
+    }
+    if (leftMenuPressed && !lastBackActionState[SIDE_LEFT])
+    {
+        DOOMXR_RequestOpenMenu();
+    }
+    lastBackActionState[SIDE_LEFT] = leftMenuPressed;
+    if (leftMenuPressed) leftTrackedRemoteState_new.Buttons |= xrButton_Enter;
     if (GetActionStateBoolean(XAction, SIDE_LEFT).currentState) leftTrackedRemoteState_new.Buttons |= xrButton_X;
     if (GetActionStateBoolean(XTouchAction, SIDE_LEFT).currentState) leftTrackedRemoteState_new.Touches |= xrButton_X;
     if (GetActionStateBoolean(YAction, SIDE_LEFT).currentState) leftTrackedRemoteState_new.Buttons |= xrButton_Y;
@@ -473,7 +488,19 @@ void TBXR_UpdateControllers( )
 
     rightTrackedRemoteState_new.Buttons = 0;
     rightTrackedRemoteState_new.Touches = 0;
-    if (GetActionStateBoolean(backAction, SIDE_RIGHT).currentState) rightTrackedRemoteState_new.Buttons |= xrButton_Enter;
+    const bool rightBackPressed = GetActionStateBoolean(backAction, SIDE_RIGHT).currentState;
+    const bool rightHomePressed = GetActionStateBoolean(homeAction, SIDE_RIGHT).currentState;
+    const bool rightMenuPressed = rightBackPressed || rightHomePressed;
+    if (rightMenuPressed != lastBackActionState[SIDE_RIGHT])
+    {
+        ALOGV("Right menu state changed: back=%d home=%d menu=%d", rightBackPressed ? 1 : 0, rightHomePressed ? 1 : 0, rightMenuPressed ? 1 : 0);
+    }
+    if (rightMenuPressed && !lastBackActionState[SIDE_RIGHT])
+    {
+        DOOMXR_RequestOpenMenu();
+    }
+    lastBackActionState[SIDE_RIGHT] = rightMenuPressed;
+    if (rightMenuPressed) rightTrackedRemoteState_new.Buttons |= xrButton_Enter;
     if (GetActionStateBoolean(AAction, SIDE_RIGHT).currentState) rightTrackedRemoteState_new.Buttons |= xrButton_A;
     if (GetActionStateBoolean(ATouchAction, SIDE_RIGHT).currentState) rightTrackedRemoteState_new.Touches |= xrButton_A;
     if (GetActionStateBoolean(BAction, SIDE_RIGHT).currentState) rightTrackedRemoteState_new.Buttons |= xrButton_B;

@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+ifndef DOOMXR_OPENAL_ANDROID_MK
+DOOMXR_OPENAL_ANDROID_MK := true
+
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
@@ -57,3 +60,5 @@ LOCAL_LDLIBS := -ldl -llog -lOpenSLES
 
 include $(BUILD_SHARED_LIBRARY)
 #include $(BUILD_STATIC_LIBRARY)
+
+endif

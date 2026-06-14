@@ -1,7 +1,7 @@
 #if !defined(vrcommon_h)
 #define vrcommon_h
 
-#include "TBXR_Common.h"
+#include "../doomxr/DOOMXR_Common.h"
 
 #include "c_cvars.h"
 
@@ -22,7 +22,7 @@ EXTERN_CVAR(Bool, vr_crouch_use_button);
 
 #include "mathlib.h"
 
-#define LOG_TAG "QzDoom"
+#define LOG_TAG "DOOMXR"
 
 #ifndef NDEBUG
 #define DEBUG 1
@@ -36,7 +36,8 @@ EXTERN_CVAR(Bool, vr_crouch_use_button);
 #define ALOGV(...)
 #endif
 
-extern bool qzdoom_initialised;
+extern bool doomxr_initialised;
+extern bool vrApplyingHmdYaw;
 
 extern bool cinemamode;
 extern float cinemamodeYaw;
@@ -74,8 +75,15 @@ bool between(float min, float val, float max);
 void rotateAboutOrigin(float v1, float v2, float rotation, vec2_t out);
 void handleTrackedControllerButton(ovrInputStateTrackedRemote * trackedRemoteState, ovrInputStateTrackedRemote * prevTrackedRemoteState, uint32_t button, int key);
 void QuatToYawPitchRoll(XrQuaternionf q, vec3_t rotation, vec3_t out);
+float VR_GetAnalogTurnResponseScale(float smoothTurnSetting);
+float VR_ApplyAnalogSmoothTurn(float turnAxis, float maxTurnRateDegPerSec, float deltaSeconds, float responseScale, float& currentTurnRateDegPerSec);
 
-//Called from engine code
+// Called from engine code.
+void DOOMXR_setUseScreenLayer(bool use);
+void DOOMXR_Restart();
+void DOOMXR_RequestOpenMenu();
+
+// Legacy compatibility names kept for existing call sites.
 void QzDoom_setUseScreenLayer(bool use);
 void QzDoom_Restart();
 

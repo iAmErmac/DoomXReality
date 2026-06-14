@@ -1,3 +1,5 @@
+ifndef DOOMXR_SIGCXX_ANDROID_MK
+DOOMXR_SIGCXX_ANDROID_MK := true
 
 LOCAL_PATH := $(call my-dir)/../
 
@@ -13,5 +15,5 @@ LOCAL_SRC_FILES := sigc++/connection.cpp sigc++/signal.cpp sigc++/signal_base.cp
 LOCAL_LDLIBS := -llog
 include $(BUILD_STATIC_LIBRARY)
 
-
+endif
 

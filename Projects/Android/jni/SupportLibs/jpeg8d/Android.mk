@@ -1,3 +1,6 @@
+ifndef DOOMXR_JPEG8D_ANDROID_MK
+DOOMXR_JPEG8D_ANDROID_MK := true
+
 LOCAL_PATH:= $(call my-dir)
 
 # ------------------------------------------------------------------
@@ -28,3 +31,5 @@ LOCAL_SRC_FILES += \
 LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)
 
 include $(BUILD_STATIC_LIBRARY)
+
+endif

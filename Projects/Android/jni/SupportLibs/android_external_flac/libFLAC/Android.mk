@@ -1,3 +1,6 @@
+ifndef DOOMXR_ANDROID_EXTERNAL_FLAC_ANDROID_MK
+DOOMXR_ANDROID_EXTERNAL_FLAC_ANDROID_MK := true
+
 LOCAL_PATH:= $(call my-dir)
 include $(CLEAR_VARS)
 
@@ -38,3 +41,5 @@ LOCAL_ARM_MODE := arm
 
 
 include $(BUILD_STATIC_LIBRARY)
+
+endif

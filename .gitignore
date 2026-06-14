@@ -21,16 +21,20 @@ $RECYCLE.BIN/
 #files created by build
 *.apk
 *.ap_
+*.aab
 *.class
+artifacts/
 drbeef-release-key.keystore
 projects/Android/build/*
+Projects/Android/build/
 Projects/Android/.cxx/*
-*.json
 Projects/Android/.externalNativeBuild/*
 *.bin
 *.ser
 Projects/Android/.idea/*
+.android-sdk/
 .gradle/*
+.gradle-mobile/
 **/local.properties
 Projects/Android/.gradle/*
 Projects/Android/Android.iml
@@ -38,3 +42,7 @@ Projects/Android/libs/arm64-v8a/libopenxr_loader_meta.so
 Projects/Android/libs/arm64-v8a/libopenxr_loader_pico.so
 assets/res/Debug/
 assets/res/*.pk3
+Projects/Android/obj/
+Projects/Android/libs/arm64-v8a/*.so
+Projects/Android/libs/arm64-v8a/libc++_shared.so
+Projects/Android/build*

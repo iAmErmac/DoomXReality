@@ -12,6 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+ifndef DOOMXR_LIBZIP_ANDROID_MK
+DOOMXR_LIBZIP_ANDROID_MK := true
+
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
@@ -76,3 +79,5 @@ LOCAL_LDLIBS := -lz
 LOCAL_EXPORT_LDLIBS := -lz 
 #include $(BUILD_SHARED_LIBRARY)
 include $(BUILD_STATIC_LIBRARY)
+
+endif

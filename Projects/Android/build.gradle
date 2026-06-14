@@ -16,24 +16,41 @@ allprojects {
     }
 }
 
+def defaultDoomxrLocalPath = file('jni/doomxr')
+def doomxrLocalPath = project.findProperty('doomxr.local.path') ?:
+        System.getenv('DOOMXR_LOCAL_PATH') ?:
+        (defaultDoomxrLocalPath.exists() ? defaultDoomxrLocalPath.absolutePath.replace('\\', '/') : null)
+def doomxrNdkJobs = (project.findProperty('ndk.jobs') ?:
+        System.getenv('DOOMXR_NDK_JOBS') ?:
+        '4').toString()
+def androidBuildDir = file('build-mobile')
+
 apply plugin: 'com.android.application'
 
-android {
-    namespace "com.drbeef.questzdoom"
-    compileSdk 34
-    ndkVersion "26.1.10909125"
+layout.buildDirectory = androidBuildDir
 
-    project.archivesBaseName = "questzdoom"
+android {
+    namespace "com.ermac.doomxr"
+    compileSdk 34
+    ndkVersion "27.2.12479018"
+
+    project.archivesBaseName = "doomxr"
 
     packaging {
         jniLibs {
             keepDebugSymbols += "**/*.so"
             useLegacyPackaging = true
+            pickFirsts += [
+                "**/libc++_shared.so",
+                "**/libopenal.so",
+                "**/libopenxr_loader.so",
+                "**/libzmusic.so"
+            ]
         }
     }
 
     defaultConfig {
-        applicationId "com.drbeef." + project.archivesBaseName
+        applicationId "com.ermac." + project.archivesBaseName
         minSdk 29
         targetSdk 34
 
@@ -44,7 +61,10 @@ android {
         externalNativeBuild {
             ndkBuild {
                 def numProcs = Runtime.runtime.availableProcessors()
-                arguments "V=0", "-j$numProcs"
+                arguments "V=0", "-j${doomxrNdkJobs}"
+                if (doomxrLocalPath != null) {
+                    arguments "DOOMXR_LOCAL_PATH=${doomxrLocalPath}"
+                }
                 abiFilters 'arm64-v8a'
             }
         }
@@ -115,7 +135,10 @@ android {
     sourceSets.main {
         manifest.srcFile 'AndroidManifest.xml'
         java.srcDirs = ['../../java']
-        jniLibs.srcDirs = ['libs']
+        // Native shared libraries are produced by externalNativeBuild; keeping
+        // the checked-in jniLibs folder in the merge path causes duplicate .so
+        // inputs and unstable packaging on Windows.
+        jniLibs.srcDirs = []
         res.srcDirs = ['../../res']
         assets.srcDirs = ['../../assets', 'jni/doomxr/fm_banks', 'jni/doomxr/soundfont']
         jni.srcDirs = ['jni']

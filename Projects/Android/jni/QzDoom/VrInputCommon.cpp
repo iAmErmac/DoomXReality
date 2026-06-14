@@ -9,6 +9,7 @@ Authors		:	Simon Brown
 
 
 #include "VrInput.h"
+#include "doomkeys.h"
 
 ovrInputStateTrackedRemote leftTrackedRemoteState_old;
 ovrInputStateTrackedRemote leftTrackedRemoteState_new;
@@ -34,6 +35,11 @@ void Joy_GenerateButtonEvents(int oldbuttons, int newbuttons, int numbuttons, in
 void handleTrackedControllerButton(ovrInputStateTrackedRemote * trackedRemoteState, ovrInputStateTrackedRemote * prevTrackedRemoteState, uint32_t button, int key)
 {
     Joy_GenerateButtonEvents(prevTrackedRemoteState->Buttons & button ? 1 : 0, trackedRemoteState->Buttons & button ? 1 : 0, 1, key);
+    if (key == KEY_ESCAPE && !(prevTrackedRemoteState->Buttons & button) && (trackedRemoteState->Buttons & button))
+    {
+        ALOGV("Menu key edge detected from controller button=0x%08x", button);
+        DOOMXR_RequestOpenMenu();
+    }
 }
 
 static void Matrix4x4_Transform (const matrix4x4 *in, const float v[3], float out[3])

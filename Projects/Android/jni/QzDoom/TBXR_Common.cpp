@@ -19,6 +19,7 @@
 
 #include "VrInput.h"
 #include "VrCommon.h"
+#include "DOOMXR_Android.h"
 #include "../SupportLibs/jpeg8d/jinclude.h"
 #include "../SupportLibs/libpng/pngconf.h"
 
@@ -1341,6 +1342,16 @@ static bool surfaceMessageQueue_GetNextMessage(surfaceMessageQueue * messageQueu
 ovrAppThread * gAppThread = NULL;
 ovrApp gAppState;
 ovrJava java;
+
+ANativeWindow* DOOMXR_GetNativeWindow()
+{
+	if (gAppState.NativeWindow != NULL)
+	{
+		return gAppState.NativeWindow;
+	}
+
+	return gAppThread != NULL ? gAppThread->NativeWindow : NULL;
+}
 bool destroyed = false;
 
 void TBXR_GetScreenRes(int *width, int *height)
@@ -1732,9 +1743,9 @@ void TBXR_InitialiseOpenXR()
 	// Create the OpenXR instance.
 	XrApplicationInfo appInfo;
 	memset(&appInfo, 0, sizeof(appInfo));
-	strcpy(appInfo.applicationName, "QuestZDoom");
+	strcpy(appInfo.applicationName, "DoomXReality");
 	appInfo.applicationVersion = 0;
-	strcpy(appInfo.engineName, "QuestZDoom");
+	strcpy(appInfo.engineName, "DoomXReality");
 	appInfo.engineVersion = 0;
 	appInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
 
@@ -1936,8 +1947,8 @@ bool TBXR_FrameSetup()
 		return false;
 	}
 
-    while (!destroyed)
-    {
+	while (!destroyed)
+	{
 		TBXR_ProcessMessageQueue();
 
         GLboolean stageBoundsDirty = GL_TRUE;
@@ -1960,8 +1971,12 @@ bool TBXR_FrameSetup()
         break;
     }
 
-    if (destroyed)
-    {
+	if (destroyed)
+	{
+		ALOGE("TBXR_FrameSetup detected destroyed state; SessionActive=%d Resumed=%d NativeWindow=%p",
+			gAppState.SessionActive ? 1 : 0,
+			gAppState.Resumed ? 1 : 0,
+			gAppState.NativeWindow);
 		TBXR_LeaveVR();
 		//Ask Java to shut down
 		VR_Shutdown();
@@ -1979,6 +1994,12 @@ bool TBXR_FrameSetup()
 	memset(&gAppState.FrameState, 0, sizeof(XrFrameState));
 	gAppState.FrameState.type = XR_TYPE_FRAME_STATE;
 	OXR(xrWaitFrame(gAppState.Session, NULL, &gAppState.FrameState));
+	if (gAppState.FrameState.predictedDisplayTime == 0)
+	{
+		ALOGV("TBXR_FrameSetup: xrWaitFrame returned predictedDisplayTime=0 shouldRender=%d SessionActive=%d",
+			gAppState.FrameState.shouldRender ? 1 : 0,
+			gAppState.SessionActive ? 1 : 0);
+	}
 
 	// Get the HMD pose, predicted for the middle of the time period during which
 	// the new eye images will be displayed. The number of frames predicted ahead
@@ -2078,9 +2099,14 @@ void TBXR_updateProjections()
 }
 
 float fov_y = 0;
-float QzDoom_GetFOV()
+float DOOMXR_GetFOV()
 {
 	return fov_y;
+}
+
+float QzDoom_GetFOV()
+{
+	return DOOMXR_GetFOV();
 }
 
 void TBXR_submitFrame()

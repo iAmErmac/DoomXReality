@@ -1,3 +1,6 @@
+ifndef DOOMXR_FLUIDSYNTH_LITE_ANDROID_MK
+DOOMXR_FLUIDSYNTH_LITE_ANDROID_MK := true
+
 LOCAL_PATH := $(call my-dir)
 
 include $(CLEAR_VARS)
@@ -52,4 +55,6 @@ include $(BUILD_STATIC_LIBRARY)
 #include $(CLEAR_VARS)
 
 #include $(BUILD_SHARED_LIBRARY)
+
+endif
 

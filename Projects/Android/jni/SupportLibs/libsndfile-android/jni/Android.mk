@@ -1,5 +1,8 @@
 LOCAL_PATH := $(call my-dir)
 
+ifndef DOOMXR_LIBSNDFILE_ANDROID_MK
+DOOMXR_LIBSNDFILE_ANDROID_MK := true
+
 include $(CLEAR_VARS)
 
 OGG_ROOT := $(LOCAL_PATH)/../deps/libogg/include
@@ -43,4 +46,6 @@ LOCAL_SRC_FILES := mat5.c windows.c G72x/g723_24.c G72x/g72x.c \
 #LOCAL_LDLIBS += -llog -ldl
 LOCAL_STATIC_LIBRARIES := flac
 include $(BUILD_STATIC_LIBRARY)
+
+endif # DOOMXR_LIBSNDFILE_ANDROID_MK
 

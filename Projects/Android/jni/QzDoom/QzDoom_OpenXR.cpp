@@ -10,10 +10,14 @@
 #include <android/native_window_jni.h>	// for native window JNI
 #include <android/input.h>
 
+#include <atomic>
+
 #include "m_argv.h"
 #include "cmdlib.h"
 #include "argtable3.h"
+#include "DOOMXR_Android.h"
 #include "VrInput.h"
+#include "hw_vrmodes.h"
 
 
 //#define ENABLE_GL_DEBUG
@@ -38,7 +42,7 @@ int argc=0;
 
 
 //Define all variables here that were externs in the VrCommon.h
-bool qzdoom_initialised;
+bool doomxr_initialised;
 long long global_time;
 float playerYaw;
 bool resetDoomYaw;
@@ -60,6 +64,7 @@ bool shutdown;
 bool ready_teleport;
 bool trigger_teleport;
 bool cinemamode;
+bool vrApplyingHmdYaw;
 
 //This is now controlled by the engine
 static bool useVirtualScreen = false;
@@ -75,33 +80,73 @@ FArgs *Args;
 /*
 ================================================================================
 
-QuestZDoom Stuff
+DoomXR mobile wrapper bridge
 
 ================================================================================
 */
 
-void QzDoom_setUseScreenLayer(bool use)
+void DOOMXR_setUseScreenLayer(bool use)
 {
 	useVirtualScreen = use;
 }
 
-int QzDoom_SetRefreshRate(int refreshRate)
+void QzDoom_setUseScreenLayer(bool use)
 {
-	XrResult result = XR_SUCCESS;
-	if (strstr(gAppState.OpenXRHMD, "meta") != NULL)
+	DOOMXR_setUseScreenLayer(use);
+}
+
+int DOOMXR_SetRefreshRate(int refreshRate)
+{
+	const auto* vrmode = VRMode::GetVRModeCached(true);
+	if (vrmode == nullptr || !vrmode->IsVR())
 	{
-		OXR(result = gAppState.pfnRequestDisplayRefreshRate(gAppState.Session, (float) refreshRate));
+		return 0;
 	}
 
-	return XR_SUCCEEDED(result) ? 0 : -1;
+	vrmode->ApplyRefreshRate();
+	return 0;
+}
+
+int QzDoom_SetRefreshRate(int refreshRate)
+{
+	return DOOMXR_SetRefreshRate(refreshRate);
+}
+
+void DOOMXR_GetScreenRes(uint32_t *width, uint32_t *height)
+{
+	uint32_t outWidth = 1680;
+	uint32_t outHeight = 1680;
+
+	if (const auto* vrmode = VRMode::GetVRModeCached(true); vrmode != nullptr)
+	{
+		int recommendedWidth = 0;
+		int recommendedHeight = 0;
+		if (vrmode->GetRecommendedRenderSize(recommendedWidth, recommendedHeight) &&
+			recommendedWidth > 0 && recommendedHeight > 0)
+		{
+			outWidth = (uint32_t)recommendedWidth;
+			outHeight = (uint32_t)recommendedHeight;
+		}
+	}
+
+	if (ANativeWindow* nativeWindow = DOOMXR_GetNativeWindow(); nativeWindow != nullptr)
+	{
+		const int nativeWidth = ANativeWindow_getWidth(nativeWindow);
+		const int nativeHeight = ANativeWindow_getHeight(nativeWindow);
+		if (nativeWidth > 0 && nativeHeight > 0)
+		{
+			outWidth = (uint32_t)nativeWidth;
+			outHeight = (uint32_t)nativeHeight;
+		}
+	}
+
+	*width = outWidth;
+	*height = outHeight;
 }
 
 void QzDoom_GetScreenRes(uint32_t *width, uint32_t *height)
 {
-	int iWidth, iHeight;
-	TBXR_GetScreenRes(&iWidth, &iHeight);
-	*width = iWidth;
-	*height = iHeight;
+	DOOMXR_GetScreenRes(width, height);
 }
 
 bool VR_UseScreenLayer()
@@ -246,7 +291,14 @@ void VR_Init()
 
 	cinemamode = false;
 
-	chdir("/sdcard/QuestZDoom");
+	if (progdir.IsNotEmpty())
+	{
+		chdir(progdir.GetChars());
+	}
+	else
+	{
+		chdir("/sdcard/doomxr");
+	}
 }
 
 void * AppThreadFunction(void * parm ) {
@@ -276,26 +328,17 @@ void * AppThreadFunction(void * parm ) {
 
 	VR_Init();
 
-	TBXR_InitialiseOpenXR();
-
-	TBXR_EnterVR();
-	TBXR_InitRenderer();
-	TBXR_InitActions();
-
-	TBXR_WaitForSessionActive();
-
-	if (REFRESH != 0)
-	{
-		QzDoom_SetRefreshRate(REFRESH);
-	}
-
-	if (hasIWADs && hasLauncher)
+	if (hasIWADs)
 	{
 		//Should now be all set up and ready - start the Doom main loop
+		ALOGV("Entering VR_DoomMain with argc=%d hasLauncher=%d", argc, hasLauncher ? 1 : 0);
 		VR_DoomMain(argc, argv);
+		ALOGV("VR_DoomMain returned; shutdown=%d", shutdown ? 1 : 0);
 	}
-
-	TBXR_LeaveVR();
+	else
+	{
+		ALOGE("Skipping VR_DoomMain because no IWADs were detected. hasLauncher=%d", hasLauncher ? 1 : 0);
+	}
 
 	//Ask Java to shut down
     VR_Shutdown();
@@ -313,8 +356,8 @@ bool VR_GetVRProjection(int eye, float zNear, float zFar, float* projection)
 {
     if (strstr(gAppState.OpenXRHMD, "pico") != NULL)
     {
-        XrMatrix4x4f_CreateProjectionFov(
-                &(gAppState.ProjectionMatrices[eye]), GRAPHICS_OPENGL_ES,
+            XrMatrix4x4f_CreateProjectionFov(
+                &(gAppState.ProjectionMatrices[eye]), GRAPHICS_VULKAN,
                 gAppState.Projections[eye].fov, zNear, zFar);
     }
 
@@ -329,7 +372,7 @@ bool VR_GetVRProjection(int eye, float zNear, float zFar, float* projection)
             fov.angleDown += gAppState.Projections[eye].fov.angleDown / 2.0f;
         }
         XrMatrix4x4f_CreateProjectionFov(
-                &(gAppState.ProjectionMatrices[eye]), GRAPHICS_OPENGL_ES,
+                &(gAppState.ProjectionMatrices[eye]), GRAPHICS_VULKAN,
                 fov, zNear, zFar);
     }
 
@@ -385,9 +428,18 @@ void VR_HapticEvent(const char* event, int position, int intensity, float angle,
     jni_haptic_event(buffer, position, intensity, angle, yHeight);
 }
 
+void DOOMXR_Vibrate(float duration, int channel, float intensity )
+{
+	const auto* vrmode = VRMode::GetVRModeCached(true);
+	if (vrmode != nullptr)
+	{
+		vrmode->Vibrate(duration, channel, intensity);
+	}
+}
+
 void QzDoom_Vibrate(float duration, int channel, float intensity )
 {
-	TBXR_Vibrate(duration, channel+1, intensity);
+	DOOMXR_Vibrate(duration, channel, intensity);
 }
 
 void VR_HandleControllerInput() {
@@ -424,17 +476,43 @@ jmethodID android_shutdown;
 jmethodID android_reload;
 static JavaVM *jVM;
 static jobject jniCallbackObj=0;
+static std::atomic<bool> gOpenMenuRequested{false};
+
+JavaVM* DOOMXR_GetJavaVm()
+{
+	return jVM != nullptr ? jVM : java.Vm;
+}
+
+jobject DOOMXR_GetActivityObject()
+{
+	return java.ActivityObject != nullptr ? java.ActivityObject : jniCallbackObj;
+}
+
+static bool DOOMXR_AttachEnv(JNIEnv** outEnv)
+{
+	if (jVM == nullptr || outEnv == nullptr)
+	{
+		return false;
+	}
+
+	if (jVM->GetEnv((void**)outEnv, JNI_VERSION_1_4) < 0)
+	{
+		jVM->AttachCurrentThread(outEnv, NULL);
+	}
+
+	return *outEnv != nullptr;
+}
 
 void jni_shutdown()
 {
 	ALOGV("Calling: jni_shutdown");
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_shutdown == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		ALOGE("Skipping jni_shutdown because callback is not ready (obj=%p method=%p)", jniCallbackObj, android_shutdown);
+		return;
 	}
-	return env->CallVoidMethod(jniCallbackObj, android_shutdown);
+	env->CallVoidMethod(jniCallbackObj, android_shutdown);
 }
 
 void VR_Shutdown()
@@ -445,22 +523,38 @@ void VR_Shutdown()
 void jni_reload(const char* profile)
 {
 	ALOGV("Calling: jni_reload");
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_reload == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		ALOGE("Skipping jni_reload because callback is not ready (obj=%p method=%p)", jniCallbackObj, android_reload);
+		return;
 	}
 	jstring jprofile = env->NewStringUTF(profile);
-	return env->CallVoidMethod(jniCallbackObj, android_reload, jprofile);
+	env->CallVoidMethod(jniCallbackObj, android_reload, jprofile);
+	env->DeleteLocalRef(jprofile);
 }
 
 
-void QzDoom_Restart()
+void DOOMXR_Restart()
 {
 	const char* profile = M_GetActiveProfile();
 	//Ask Java to restart the app
 	jni_reload(profile);
+}
+
+void QzDoom_Restart()
+{
+	DOOMXR_Restart();
+}
+
+bool DOOMXR_ConsumeOpenMenuRequest()
+{
+	return gOpenMenuRequested.exchange(false);
+}
+
+void DOOMXR_RequestOpenMenu()
+{
+	gOpenMenuRequested.store(true);
 }
 
 
@@ -471,77 +565,73 @@ jmethodID android_haptic_disable;
 
 void jni_haptic_event(const char* event, int position, int intensity, float angle, float yHeight)
 {
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_haptic_event == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		return;
 	}
 
 	jstring StringArg1 = env->NewStringUTF(event);
-
-	return env->CallVoidMethod(jniCallbackObj, android_haptic_event, StringArg1, position, intensity, angle, yHeight);
+	env->CallVoidMethod(jniCallbackObj, android_haptic_event, StringArg1, position, intensity, angle, yHeight);
+	env->DeleteLocalRef(StringArg1);
 }
 
 void jni_haptic_stopevent(const char* event)
 {
 	ALOGV("Calling: jni_haptic_stopevent");
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_haptic_stopevent == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		return;
 	}
 
 	jstring StringArg1 = env->NewStringUTF(event);
-
-	return env->CallVoidMethod(jniCallbackObj, android_haptic_stopevent, StringArg1);
+	env->CallVoidMethod(jniCallbackObj, android_haptic_stopevent, StringArg1);
+	env->DeleteLocalRef(StringArg1);
 }
 
 
 void jni_haptic_enable()
 {
 	ALOGV("Calling: jni_haptic_enable");
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_haptic_enable == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		return;
 	}
 
-	return env->CallVoidMethod(jniCallbackObj, android_haptic_enable);
+	env->CallVoidMethod(jniCallbackObj, android_haptic_enable);
 }
 
 void jni_haptic_disable()
 {
 	ALOGV("Calling: jni_haptic_disable");
-	JNIEnv *env;
-	jobject tmp;
-	if ((jVM->GetEnv((void**) &env, JNI_VERSION_1_4))<0)
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_haptic_disable == nullptr)
 	{
-		jVM->AttachCurrentThread(&env, NULL);
+		return;
 	}
 
-	return env->CallVoidMethod(jniCallbackObj, android_haptic_disable);
+	env->CallVoidMethod(jniCallbackObj, android_haptic_disable);
 }
 
 extern "C" {
 
-int JNI_OnLoad(JavaVM* vm, void* reserved)
+jint JNI_OnLoad(JavaVM* vm, void* reserved)
 {
 	JNIEnv *env;
     jVM = vm;
 	if(vm->GetEnv((void**) &env, JNI_VERSION_1_4) != JNI_OK)
 	{
 		ALOGE("Failed JNI_OnLoad");
-		return -1;
+		return JNI_ERR;
 	}
 
 	return JNI_VERSION_1_4;
 }
 
-JNIEXPORT jlong JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onCreate( JNIEnv * env, jclass activityClass, jobject activity,
-																		 jstring commandLineParams, jboolean jHasIWADs, jboolean jHasLauncher)
+JNIEXPORT jlong JNICALL Java_com_ermac_doomxr_GLES3JNILib_onCreate( JNIEnv * env, jclass activityClass, jobject activity,
+																		jobject surface, jstring commandLineParams, jboolean jHasIWADs, jboolean jHasLauncher)
 {
 	ALOGV( "    GLES3JNILib::onCreate()" );
 
@@ -597,16 +687,33 @@ JNIEXPORT jlong JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onCreate( JNIEnv 
 	ovrAppThread * appThread = (ovrAppThread *) malloc( sizeof( ovrAppThread ) );
 	ovrAppThread_Create( appThread, env, activity, activityClass );
 
+	if (surface != NULL)
+	{
+		ANativeWindow * seedNativeWindow = ANativeWindow_fromSurface( env, surface );
+		if ( seedNativeWindow != NULL )
+		{
+			ALOGV( "        Seed NativeWindow = ANativeWindow_fromSurface( env, surface ) during onCreate" );
+			appThread->NativeWindow = seedNativeWindow;
+		}
+	}
+
 	surfaceMessageQueue_Enable(&appThread->MessageQueue, true);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_CREATE, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_CREATE, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
+
+	if (appThread->NativeWindow != NULL)
+	{
+		surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_CREATED, MQ_WAIT_NONE);
+		surfaceMessage_SetPointerParm(&message, 0, appThread->NativeWindow);
+		surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
+	}
 
 	return (jlong)((size_t)appThread);
 }
 
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onStart( JNIEnv * env, jobject obj, jlong handle, jobject obj1)
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onStart( JNIEnv * env, jobject obj, jlong handle, jobject obj1)
 {
 	ALOGV( "    GLES3JNILib::onStart()" );
 
@@ -624,38 +731,44 @@ JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onStart( JNIEnv * 
 
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_START, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_START, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onResume( JNIEnv * env, jobject obj, jlong handle )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onResume( JNIEnv * env, jobject obj, jlong handle )
 {
 	ALOGV( "    GLES3JNILib::onResume()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_RESUME, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_RESUME, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onPause( JNIEnv * env, jobject obj, jlong handle )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onPause( JNIEnv * env, jobject obj, jlong handle )
 {
 	ALOGV( "    GLES3JNILib::onPause()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_PAUSE, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_PAUSE, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onStop( JNIEnv * env, jobject obj, jlong handle )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onStop( JNIEnv * env, jobject obj, jlong handle )
 {
 	ALOGV( "    GLES3JNILib::onStop()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_STOP, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_STOP, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onDestroy( JNIEnv * env, jobject obj, jlong handle )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_requestMenuOpen( JNIEnv * env, jobject obj, jlong handle )
+{
+	ALOGV( "    GLES3JNILib::requestMenuOpen()" );
+	gOpenMenuRequested.store(true);
+}
+
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onDestroy( JNIEnv * env, jobject obj, jlong handle )
 {
 	ALOGV( "    GLES3JNILib::onDestroy()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
@@ -676,7 +789,7 @@ Surface lifecycle
 ================================================================================
 */
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceCreated( JNIEnv * env, jobject obj, jlong handle, jobject surface )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onSurfaceCreated( JNIEnv * env, jobject obj, jlong handle, jobject surface )
 {
 	ALOGV( "    GLES3JNILib::onSurfaceCreated()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
@@ -694,12 +807,12 @@ JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceCreated( 
 	ALOGV( "        NativeWindow = ANativeWindow_fromSurface( env, surface )" );
 	appThread->NativeWindow = newNativeWindow;
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_CREATED, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_CREATED, MQ_WAIT_NONE);
 	surfaceMessage_SetPointerParm(&message, 0, appThread->NativeWindow);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceChanged( JNIEnv * env, jobject obj, jlong handle, jobject surface )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onSurfaceChanged( JNIEnv * env, jobject obj, jlong handle, jobject surface )
 {
 	ALOGV( "    GLES3JNILib::onSurfaceChanged()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
@@ -719,7 +832,7 @@ JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceChanged( 
 		if ( appThread->NativeWindow != NULL )
 		{
 			srufaceMessage message;
-			surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_DESTROYED, MQ_WAIT_PROCESSED);
+			surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_DESTROYED, MQ_WAIT_NONE);
 			surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 			ALOGV( "        ANativeWindow_release( NativeWindow )" );
 			ANativeWindow_release( appThread->NativeWindow );
@@ -730,7 +843,7 @@ JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceChanged( 
 			ALOGV( "        NativeWindow = ANativeWindow_fromSurface( env, surface )" );
 			appThread->NativeWindow = newNativeWindow;
 			srufaceMessage message;
-			surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_CREATED, MQ_WAIT_PROCESSED);
+			surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_CREATED, MQ_WAIT_NONE);
 			surfaceMessage_SetPointerParm(&message, 0, appThread->NativeWindow);
 			surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 		}
@@ -741,22 +854,23 @@ JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceChanged( 
 	}
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_onSurfaceDestroyed( JNIEnv * env, jobject obj, jlong handle )
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onSurfaceDestroyed( JNIEnv * env, jobject obj, jlong handle )
 {
 	ALOGV( "    GLES3JNILib::onSurfaceDestroyed()" );
 	ovrAppThread * appThread = (ovrAppThread *)((size_t)handle);
 	srufaceMessage message;
-	surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_DESTROYED, MQ_WAIT_PROCESSED);
+	surfaceMessage_Init(&message, MESSAGE_ON_SURFACE_DESTROYED, MQ_WAIT_NONE);
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 	ALOGV( "        ANativeWindow_release( NativeWindow )" );
 	ANativeWindow_release( appThread->NativeWindow );
 	appThread->NativeWindow = NULL;
 }
 
-JNIEXPORT void JNICALL Java_com_drbeef_questzdoom_GLES3JNILib_prepareEnvironment(JNIEnv * env, jclass obj, jstring path) {
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_prepareEnvironment(JNIEnv * env, jclass obj, jstring path) {
 	auto p = env->GetStringUTFChars(path, NULL);
 	progdir = p;
-	chdir(p);
+	chdir(progdir.GetChars());
+	env->ReleaseStringUTFChars(path, p);
 }
 
 }

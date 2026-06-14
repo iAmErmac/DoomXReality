@@ -1,1 +1,1 @@
-qzdoom --supersampling 1.0 --msaa 1 -iwad harm1.wad -file mods/laser-sight-0.5.5-vr.pk3 -file mods/Ultimate-Cheat-Menu.zip +logfile questzdoom.log
+doomxr +vid_preferbackend 1 +vr_mode 15 --supersampling 1.0 --msaa 1 -iwad harm1.wad -file mods/laser-sight-0.5.5-vr.pk3 -file mods/Ultimate-Cheat-Menu.zip +logfile doomxr.log

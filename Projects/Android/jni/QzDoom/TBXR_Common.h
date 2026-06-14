@@ -1,9 +1,25 @@
 #if !defined(tbxr_common_h)
 #define tbxr_common_h
 
-//OpenXR
+// OpenXR
+#if defined(OPENXR_PLATFORM_H_) && !defined(XR_USE_GRAPHICS_API_OPENGL_ES)
+#define DOOMXR_OPENXR_GL_SWAPCHAIN_FALLBACK 1
+#endif
+#ifndef XR_USE_GRAPHICS_API_OPENGL_ES
 #define XR_USE_GRAPHICS_API_OPENGL_ES 1
+#endif
+#if defined(HAVE_VULKAN) && !defined(XR_USE_GRAPHICS_API_VULKAN)
+#define XR_USE_GRAPHICS_API_VULKAN 1
+#endif
+#ifndef XR_USE_PLATFORM_ANDROID
 #define XR_USE_PLATFORM_ANDROID 1
+#endif
+#ifdef HAVE_VULKAN
+#ifndef VK_NO_PROTOTYPES
+#define VK_NO_PROTOTYPES 1
+#endif
+#include <vulkan/vulkan_core.h>
+#endif
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 #include <GLES3/gl3.h>
@@ -13,6 +29,14 @@
 #include <openxr/openxr_platform.h>
 #include <openxr_helpers.h>
 
+#ifdef DOOMXR_OPENXR_GL_SWAPCHAIN_FALLBACK
+typedef struct XrSwapchainImageOpenGLESKHR {
+    XrStructureType type;
+    void* next;
+    uint32_t image;
+} XrSwapchainImageOpenGLESKHR;
+#endif
+
 #include <android/native_window_jni.h>
 #include <android/log.h>
 
@@ -20,7 +44,7 @@
 #define DEBUG 1
 #endif
 
-#define LOG_TAG "TBXR"
+#define LOG_TAG "DOOMXR"
 
 
 #define ALOGE(...) __android_log_print( ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__ )
@@ -315,7 +339,8 @@ void VR_HapticDisable();
 void VR_Shutdown();
 
 
-//Reusable Team Beef OpenXR stuff (in TBXR_Common.cpp)
+// Legacy Team Beef OpenXR compatibility declarations.
+// New wrapper-side code should prefer the DOOMXR_* aliases from DOOMXR_Common.h.
 double TBXR_GetTimeInMilliSeconds();
 int TBXR_GetRefresh();
 void TBXR_Recenter();

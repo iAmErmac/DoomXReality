@@ -7,13 +7,18 @@ NDK_MODULE_PATH := $(APPLICATIONMK_PATH)/../..
 
 TOP_DIR			:= $(APPLICATIONMK_PATH)
 SUPPORT_LIBS	:= $(APPLICATIONMK_PATH)/SupportLibs
+
+ifdef DOOMXR_LOCAL_PATH
+GZDOOM_TOP_PATH := $(DOOMXR_LOCAL_PATH)
+else
 GZDOOM_TOP_PATH := $(APPLICATIONMK_PATH)/doomxr
+endif
 
 APP_ALLOW_MISSING_DEPS=true
 
 APP_SHORT_COMMANDS :=true
 
-APP_MODULES := qzdoom openxr_loader
+APP_MODULES := doomxr openxr_loader
 APP_STL := c++_shared
 
 

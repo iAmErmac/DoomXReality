@@ -1,4 +1,7 @@
 # Ignore this file during non-NDK builds.
+ifndef DOOMXR_LIBWEBP_ANDROID_MK
+DOOMXR_LIBWEBP_ANDROID_MK := true
+
 ifdef NDK_ROOT
 LOCAL_PATH := $(call my-dir)
 
@@ -293,3 +296,5 @@ ifeq ($(USE_CPUFEATURES),yes)
   $(call import-module,android/cpufeatures)
 endif
 endif  # NDK_ROOT
+
+endif
