@@ -19,6 +19,11 @@ public final class GLES3JNILib {
     public static native void onStop(long handle);
 
     public static native void requestMenuOpen(long handle);
+    public static native void setMetaKeyboardEnabled(boolean enabled);
+
+    public static native void onTextInput(long handle, String text);
+
+    public static native void onTextKey(long handle, int key);
 
     public static native void onDestroy(long handle);
 

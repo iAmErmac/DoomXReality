@@ -20,10 +20,13 @@ def defaultDoomxrLocalPath = file('jni/doomxr')
 def doomxrLocalPath = project.findProperty('doomxr.local.path') ?:
         System.getenv('DOOMXR_LOCAL_PATH') ?:
         (defaultDoomxrLocalPath.exists() ? defaultDoomxrLocalPath.absolutePath.replace('\\', '/') : null)
+def doomxrMetaKeyboardEnabled = (project.findProperty('doomxr.meta.keyboard.enabled') ?:
+        System.getenv('DOOMXR_META_KEYBOARD_ENABLED') ?:
+        'true').toString().toBoolean()
 def doomxrNdkJobs = (project.findProperty('ndk.jobs') ?:
         System.getenv('DOOMXR_NDK_JOBS') ?:
         '4').toString()
-def androidBuildDir = file('build-mobile')
+def androidBuildDir = file(System.getenv('DOOMXR_ANDROID_BUILD_DIR') ?: 'build-mobile')
 
 apply plugin: 'com.android.application'
 
@@ -53,6 +56,7 @@ android {
         applicationId "com.ermac." + project.archivesBaseName
         minSdk 29
         targetSdk 34
+        buildConfigField "boolean", "DOOMXR_META_KEYBOARD_ENABLED", doomxrMetaKeyboardEnabled.toString()
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -74,6 +78,10 @@ android {
         ndkBuild {
             path file('jni/Android.mk')
         }
+    }
+
+    buildFeatures {
+        buildConfig true
     }
 
     signingConfigs {

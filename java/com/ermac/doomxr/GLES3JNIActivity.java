@@ -21,10 +21,20 @@ import android.provider.Settings;
 import android.support.v4.app.ActivityCompat;
 import android.support.v4.content.ContextCompat;
 import android.util.Log;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
 import android.view.SurfaceHolder;
 import android.view.Surface;
 import android.view.SurfaceView;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import com.drbeef.externalhapticsservice.HapticServiceClient;
 
@@ -82,6 +92,7 @@ import java.util.Locale;
 	private String progdir = STORAGE_DIR;
 
 	private SurfaceView mView;
+	private EditText mKeyboardInputView;
 	private SurfaceHolder mSurfaceHolder;
 	private Surface mSurface;
 	private long mNativeHandle;
@@ -96,6 +107,18 @@ import java.util.Locale;
 	private boolean hasEnteredVrForeground = false;
 	private long lastResumeRealtimeMs = 0L;
 	private long lastFocusGainRealtimeMs = 0L;
+	private boolean keyboardInputSuppressed = false;
+	private boolean keyboardInputActive = false;
+	private String keyboardInputLastText = "";
+	private long suppressKeyboardFocusLossMenuOpenUntilMs = 0L;
+
+	private boolean shouldSuppressFocusLossMenuOpen() {
+		return keyboardInputActive && SystemClock.elapsedRealtime() < suppressKeyboardFocusLossMenuOpenUntilMs;
+	}
+
+	private boolean shouldRequestLifecycleMenuOpen() {
+		return shouldTreatAsRealVrForeground() && !shouldSuppressFocusLossMenuOpen();
+	}
 
 	private boolean shouldTreatAsRealVrForeground() {
 		if (!hasEnteredVrForeground || !activityResumed || mNativeHandle == 0) {
@@ -103,6 +126,10 @@ import java.util.Locale;
 		}
 		long now = SystemClock.elapsedRealtime();
 		return now - lastResumeRealtimeMs >= 2000L && now - lastFocusGainRealtimeMs >= 1500L;
+	}
+
+	public boolean isMetaQuestDevice() {
+		return manufacturer.contains("meta") || manufacturer.contains("oculus");
 	}
 
 	private boolean shouldForwardLifecyclePauseToNative() {
@@ -252,6 +279,164 @@ import java.util.Locale;
 		}
 
 		create();
+	}
+
+	private void ensureKeyboardInputView() {
+		if (mKeyboardInputView != null) {
+			return;
+		}
+
+		mKeyboardInputView = new EditText(this);
+		mKeyboardInputView.setSingleLine(true);
+		mKeyboardInputView.setImeOptions(
+				EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN);
+		mKeyboardInputView.setInputType(
+				android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+		mKeyboardInputView.setFocusable(true);
+		mKeyboardInputView.setFocusableInTouchMode(true);
+		mKeyboardInputView.setLongClickable(false);
+		mKeyboardInputView.setAlpha(0f);
+		mKeyboardInputView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+		mKeyboardInputView.addTextChangedListener(new TextWatcher() {
+			@Override
+			public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+			}
+
+			@Override
+			public void onTextChanged(CharSequence s, int start, int before, int count) {
+				if (keyboardInputSuppressed || mNativeHandle == 0) {
+					return;
+				}
+
+				String currentText = s.toString();
+				if (currentText.equals(keyboardInputLastText)) {
+					return;
+				}
+				if (currentText.startsWith(keyboardInputLastText)) {
+					String insertedText = currentText.substring(keyboardInputLastText.length());
+					if (!insertedText.isEmpty()) {
+						GLES3JNILib.onTextInput(mNativeHandle, insertedText);
+					}
+				} else if (keyboardInputLastText.startsWith(currentText)) {
+					for (int i = 0; i < keyboardInputLastText.length() - currentText.length(); i++) {
+						GLES3JNILib.onTextKey(mNativeHandle, '\b');
+					}
+				} else {
+					int prefixLength = 0;
+					int maxPrefix = Math.min(keyboardInputLastText.length(), currentText.length());
+					while (prefixLength < maxPrefix
+							&& keyboardInputLastText.charAt(prefixLength) == currentText.charAt(prefixLength)) {
+						prefixLength++;
+					}
+					for (int i = prefixLength; i < keyboardInputLastText.length(); i++) {
+						GLES3JNILib.onTextKey(mNativeHandle, '\b');
+					}
+					String insertedText = currentText.substring(prefixLength);
+					if (!insertedText.isEmpty()) {
+						GLES3JNILib.onTextInput(mNativeHandle, insertedText);
+					}
+				}
+				keyboardInputLastText = currentText;
+			}
+
+			@Override
+			public void afterTextChanged(Editable s) {
+			}
+		});
+		mKeyboardInputView.setOnEditorActionListener((TextView v, int actionId, KeyEvent event) -> {
+			if (mNativeHandle == 0) {
+				return false;
+			}
+
+			final boolean enterPressed = actionId == EditorInfo.IME_ACTION_DONE
+					|| actionId == EditorInfo.IME_ACTION_GO
+					|| actionId == EditorInfo.IME_ACTION_SEND
+					|| (event != null && event.getAction() == KeyEvent.ACTION_UP && event.getKeyCode() == KeyEvent.KEYCODE_ENTER);
+			if (enterPressed) {
+				GLES3JNILib.onTextKey(mNativeHandle, '\r');
+				clearKeyboardInputViewText();
+				v.postDelayed(() -> reopenKeyboardInputView(false), 100);
+				return true;
+			}
+			return false;
+		});
+		mKeyboardInputView.setOnFocusChangeListener((v, hasFocus) -> {
+			if (!hasFocus && keyboardInputActive) {
+				v.post(() -> {
+					if (keyboardInputActive && mKeyboardInputView != null) {
+						mKeyboardInputView.requestFocus();
+					}
+				});
+			}
+		});
+
+		FrameLayout.LayoutParams inputLayoutParams = new FrameLayout.LayoutParams(1, 1, Gravity.TOP | Gravity.START);
+		mKeyboardInputView.setLayoutParams(inputLayoutParams);
+		addContentView(mKeyboardInputView, inputLayoutParams);
+	}
+
+	private void clearKeyboardInputViewText() {
+		if (mKeyboardInputView == null) {
+			return;
+		}
+
+		keyboardInputSuppressed = true;
+		mKeyboardInputView.getText().clear();
+		mKeyboardInputView.setSelection(0);
+		keyboardInputSuppressed = false;
+		keyboardInputLastText = "";
+	}
+
+	private void reopenKeyboardInputView(boolean clearText) {
+		if (mKeyboardInputView == null || !keyboardInputActive) {
+			return;
+		}
+		if (clearText) {
+			clearKeyboardInputViewText();
+		}
+		mKeyboardInputView.requestFocus();
+		InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+		if (imm != null) {
+			imm.restartInput(mKeyboardInputView);
+			imm.showSoftInput(mKeyboardInputView, InputMethodManager.SHOW_IMPLICIT);
+		}
+	}
+
+	public void showTextInput() {
+		if (!BuildConfig.DOOMXR_META_KEYBOARD_ENABLED || !isMetaQuestDevice()) {
+			return;
+		}
+
+		runOnUiThread(() -> {
+			keyboardInputActive = true;
+			suppressKeyboardFocusLossMenuOpenUntilMs = SystemClock.elapsedRealtime() + 1500L;
+			ensureKeyboardInputView();
+			mKeyboardInputView.postDelayed(() -> reopenKeyboardInputView(true), 300);
+		});
+	}
+
+	public void hideTextInput() {
+		if (!BuildConfig.DOOMXR_META_KEYBOARD_ENABLED) {
+			return;
+		}
+		runOnUiThread(() -> {
+			keyboardInputActive = false;
+			if (mKeyboardInputView == null) {
+				return;
+			}
+
+			mKeyboardInputView.postDelayed(() -> {
+				if (mKeyboardInputView == null || keyboardInputActive) {
+					return;
+				}
+				InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+				if (imm != null) {
+					imm.hideSoftInputFromWindow(mKeyboardInputView.getWindowToken(), 0);
+				}
+				mKeyboardInputView.clearFocus();
+				clearKeyboardInputViewText();
+			}, 300);
+		});
 	}
 
 	private boolean hasLegacyStoragePermissions() {
@@ -615,6 +800,7 @@ import java.util.Locale;
 		Log.v(APPLICATION, "GLES3JNIActivity::onStart()" );
 		super.onStart();
 		activityStarted = true;
+		GLES3JNILib.setMetaKeyboardEnabled(BuildConfig.DOOMXR_META_KEYBOARD_ENABLED);
 
 		if ( mNativeHandle != 0 )
 		{
@@ -644,7 +830,7 @@ import java.util.Locale;
 				hasEnteredVrForeground = true;
 				lastFocusGainRealtimeMs = SystemClock.elapsedRealtime();
 			}
-		} else if (shouldTreatAsRealVrForeground()) {
+		} else if (shouldRequestLifecycleMenuOpen()) {
 			requestMenuOpenIfPossible("onWindowFocusChanged");
 		}
 		if (hasFocus) {
@@ -655,7 +841,7 @@ import java.util.Locale;
 	@Override
 	public void onUserLeaveHint() {
 		Log.v(APPLICATION, "GLES3JNIActivity::onUserLeaveHint()");
-		if (shouldTreatAsRealVrForeground()) {
+		if (shouldRequestLifecycleMenuOpen()) {
 			requestMenuOpenIfPossible("onUserLeaveHint");
 		}
 		super.onUserLeaveHint();
@@ -665,7 +851,7 @@ import java.util.Locale;
 	{
 		Log.v(APPLICATION, "GLES3JNIActivity::onPause()" );
 		final boolean shouldPauseNative = shouldForwardLifecyclePauseToNative();
-		if (shouldTreatAsRealVrForeground()) {
+		if (shouldRequestLifecycleMenuOpen()) {
 			requestMenuOpenIfPossible("onPause");
 		}
 		if (!shouldPauseNative) {

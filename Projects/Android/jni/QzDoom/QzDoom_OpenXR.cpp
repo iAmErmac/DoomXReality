@@ -9,12 +9,13 @@
 #include <android/log.h>
 #include <android/native_window_jni.h>	// for native window JNI
 #include <android/input.h>
-
 #include <atomic>
 
 #include "m_argv.h"
 #include "cmdlib.h"
 #include "argtable3.h"
+#include "common/engine/d_eventbase.h"
+#include "common/utility/utf8.h"
 #include "DOOMXR_Android.h"
 #include "VrInput.h"
 #include "hw_vrmodes.h"
@@ -73,6 +74,7 @@ static bool hasIWADs = false;
 static bool hasLauncher = false;
 
 extern const char* M_GetActiveProfile();
+EXTERN_CVAR(Bool, vr_meta_keyboard);
 
 // The command line arguments.
 FArgs *Args;
@@ -88,6 +90,10 @@ DoomXR mobile wrapper bridge
 void DOOMXR_setUseScreenLayer(bool use)
 {
 	useVirtualScreen = use;
+	if (!use)
+	{
+		DOOMXR_HideTextInput();
+	}
 }
 
 void QzDoom_setUseScreenLayer(bool use)
@@ -474,9 +480,14 @@ Activity lifecycle
 
 jmethodID android_shutdown;
 jmethodID android_reload;
+jmethodID android_showTextInput;
+jmethodID android_hideTextInput;
 static JavaVM *jVM;
 static jobject jniCallbackObj=0;
 static std::atomic<bool> gOpenMenuRequested{false};
+static std::atomic<bool> gMetaKeyboardEnabled{false};
+static std::atomic<bool> gTextInputActive{false};
+static bool DOOMXR_AttachEnv(JNIEnv** outEnv);
 
 JavaVM* DOOMXR_GetJavaVm()
 {
@@ -486,6 +497,104 @@ JavaVM* DOOMXR_GetJavaVm()
 jobject DOOMXR_GetActivityObject()
 {
 	return java.ActivityObject != nullptr ? java.ActivityObject : jniCallbackObj;
+}
+
+static bool IsMetaKeyboardPopupEnabled()
+{
+	return gMetaKeyboardEnabled.load() && !!vr_meta_keyboard;
+}
+
+void DOOMXR_ShowTextInput()
+{
+	JNIEnv *env = nullptr;
+	if (!IsMetaKeyboardPopupEnabled() || !DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_showTextInput == nullptr)
+	{
+		return;
+	}
+
+	env->CallVoidMethod(jniCallbackObj, android_showTextInput);
+}
+
+void DOOMXR_HideTextInput()
+{
+	JNIEnv *env = nullptr;
+	if (!DOOMXR_AttachEnv(&env) || jniCallbackObj == 0 || android_hideTextInput == nullptr)
+	{
+		return;
+	}
+
+	env->CallVoidMethod(jniCallbackObj, android_hideTextInput);
+}
+
+void DOOMXR_SetMetaKeyboardEnabled(bool enabled)
+{
+	gMetaKeyboardEnabled.store(enabled);
+	if (!enabled)
+	{
+		gTextInputActive.store(false);
+		DOOMXR_HideTextInput();
+	}
+}
+
+bool DOOMXR_IsMetaKeyboardEnabled()
+{
+	return gMetaKeyboardEnabled.load();
+}
+
+void DOOMXR_SetTextInputActive(bool active)
+{
+	const bool popupActive = active && IsMetaKeyboardPopupEnabled();
+	const bool wasActive = gTextInputActive.exchange(popupActive);
+	if (popupActive && !wasActive)
+	{
+		DOOMXR_ShowTextInput();
+	}
+	else if (!popupActive && wasActive)
+	{
+		DOOMXR_HideTextInput();
+	}
+}
+
+bool DOOMXR_IsTextInputActive()
+{
+	return IsMetaKeyboardPopupEnabled() && gTextInputActive.load();
+}
+
+void DOOMXR_RequestOpenMenu()
+{
+	gOpenMenuRequested.store(true);
+}
+
+bool DOOMXR_ConsumeOpenMenuRequest()
+{
+	return gOpenMenuRequested.exchange(false);
+}
+
+static void PostGuiText(const char* text)
+{
+	if (text == nullptr || *text == '\0')
+	{
+		return;
+	}
+
+	const uint8_t* cursor = reinterpret_cast<const uint8_t*>(text);
+	while (auto chr = GetCharFromString(cursor))
+	{
+		event_t ev = {};
+		ev.type = EV_GUI_Event;
+		ev.subtype = EV_GUI_Char;
+		ev.data1 = chr;
+		D_PostEvent(&ev);
+	}
+}
+
+static void PostGuiKey(int key)
+{
+	event_t ev = {};
+	ev.type = EV_GUI_Event;
+	ev.subtype = EV_GUI_KeyDown;
+	ev.data1 = key;
+	D_PostEvent(&ev);
 }
 
 static bool DOOMXR_AttachEnv(JNIEnv** outEnv)
@@ -545,16 +654,6 @@ void DOOMXR_Restart()
 void QzDoom_Restart()
 {
 	DOOMXR_Restart();
-}
-
-bool DOOMXR_ConsumeOpenMenuRequest()
-{
-	return gOpenMenuRequested.exchange(false);
-}
-
-void DOOMXR_RequestOpenMenu()
-{
-	gOpenMenuRequested.store(true);
 }
 
 
@@ -718,12 +817,13 @@ JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onStart( JNIEnv * env, 
 	ALOGV( "    GLES3JNILib::onStart()" );
 
 
-    jniCallbackObj = (jobject)env->NewGlobalRef( obj1);
+	jniCallbackObj = (jobject)env->NewGlobalRef( obj1);
 	jclass callbackClass = env->GetObjectClass( jniCallbackObj);
 
 	android_shutdown = env->GetMethodID(callbackClass,"shutdown","()V");
 	android_reload = env->GetMethodID(callbackClass,"reload","(Ljava/lang/String;)V");
-
+	android_showTextInput = env->GetMethodID(callbackClass, "showTextInput", "()V");
+	android_hideTextInput = env->GetMethodID(callbackClass, "hideTextInput", "()V");
 	android_haptic_event = env->GetMethodID(callbackClass, "haptic_event", "(Ljava/lang/String;IIFF)V");
 	android_haptic_stopevent = env->GetMethodID(callbackClass, "haptic_stopevent", "(Ljava/lang/String;)V");
 	android_haptic_enable = env->GetMethodID(callbackClass, "haptic_enable", "()V");
@@ -762,10 +862,37 @@ JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onStop( JNIEnv * env, j
 	surfaceMessageQueue_PostMessage(&appThread->MessageQueue, &message);
 }
 
-JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_requestMenuOpen( JNIEnv * env, jobject obj, jlong handle )
+	JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_requestMenuOpen( JNIEnv * env, jobject obj, jlong handle )
+	{
+		ALOGV( "    GLES3JNILib::requestMenuOpen()" );
+		gOpenMenuRequested.store(true);
+	}
+
+	JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_setMetaKeyboardEnabled(JNIEnv*, jclass, jboolean enabled)
+	{
+		DOOMXR_SetMetaKeyboardEnabled(enabled != 0);
+	}
+
+	JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onTextInput(JNIEnv* env, jobject obj, jlong handle, jstring text)
+	{
+	if (env == nullptr || text == nullptr)
+	{
+		return;
+	}
+
+	const char* utfText = env->GetStringUTFChars(text, nullptr);
+	if (utfText == nullptr)
+	{
+		return;
+	}
+
+	PostGuiText(utfText);
+	env->ReleaseStringUTFChars(text, utfText);
+}
+
+JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onTextKey(JNIEnv*, jobject, jlong handle, jint key)
 {
-	ALOGV( "    GLES3JNILib::requestMenuOpen()" );
-	gOpenMenuRequested.store(true);
+	PostGuiKey(static_cast<int>(key));
 }
 
 JNIEXPORT void JNICALL Java_com_ermac_doomxr_GLES3JNILib_onDestroy( JNIEnv * env, jobject obj, jlong handle )
